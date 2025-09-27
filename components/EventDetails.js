@@ -4,6 +4,8 @@ import * as FileSystem from "expo-file-system/legacy";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { KeyboardAwareScrollView } from "react-native-keyboard-aware-scroll-view";
 import { useColorScheme } from "react-native";
+import * as Print from "expo-print";
+import * as Sharing from "expo-sharing";
 
 import {
   View,
@@ -120,11 +122,18 @@ export default function EventDetails({ route }) {
       qty: "",
       description: "",
     };
-    setItems((prev) => [...prev, newItem]);
+    setItems((prev) => [newItem, ...prev]);
   };
 
   const handleSave = async () => {
     try {
+      const hasEmptyNames = items.some(
+        (it) => !it.itemName || it.itemName.trim() === ""
+      );
+      if (hasEmptyNames) {
+        Alert.alert("Validation Error", "Item name cannot be empty!");
+        return; // stop save
+      }
       const dir = FileSystem.documentDirectory + "work_images/";
       const dirInfo = await FileSystem.getInfoAsync(dir);
       if (!dirInfo.exists) {
@@ -181,11 +190,189 @@ export default function EventDetails({ route }) {
     }
   };
 
+  const getBase64Image = async (uri) => {
+    try {
+      const base64 = await FileSystem.readAsStringAsync(uri, {
+        encoding: "base64", // ✅ works in latest Expo
+      });
+      return `data:image/jpeg;base64,${base64}`;
+    } catch (err) {
+      console.log("Base64 conversion failed:", err);
+      return null;
+    }
+  };
+  const handleSharePDF = async () => {
+    try {
+      const base64Images = await Promise.all(
+        images.map(async (img) => await getBase64Image(img.uri))
+      );
+
+      const htmlContent = `
+    <html>
+      <head>
+        <style>
+          body { font-family: Arial, sans-serif; padding: 24px; color: #333; }
+          h1 { text-align: center; color: #222; margin-bottom: 30px; }
+          .section { margin-bottom: 28px; page-break-inside: avoid; }
+          .section h2 { font-size: 20px; margin-bottom: 10px; color: #444; border-bottom: 2px solid #eee; padding-bottom: 4px; }
+          .field { margin: 6px 0; font-size: 15px; }
+          .field b { color: #000; }
+
+          .info-table { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+          .info-table td { padding: 6px 8px; vertical-align: top; word-wrap: break-word; }
+          .info-table td.label { font-weight: bold; width: 35%; color: #222; }
+          .info-table td.value { width: 65%; }
+
+          .items { margin-top: 12px; border-collapse: collapse; width: 100%; font-size: 14px; table-layout: fixed; }
+          .items th { background: #f5f5f5; }
+          .items th, .items td { border: 1px solid #ccc; padding: 8px; text-align: left; vertical-align: top; word-wrap: break-word; word-break: break-word; white-space: normal; }
+          .items tr:nth-child(even) { background: #fafafa; }
+          .items th:nth-child(1), .items td:nth-child(1) { width: 20%; }
+          .items th:nth-child(2), .items td:nth-child(2) { width: 10%; }
+          .items th:nth-child(3), .items td:nth-child(3) { width: 65%; }
+
+ .images {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  margin-top: 14px;
+}
+
+.images img {
+  width: 100%;            /* Full width */
+  height: 500px;          /* Fixed height */
+  object-fit: contain;     /* Show full image without cropping */
+  object-position: center; /* Center the image vertically and horizontally */
+  border-radius: 8px;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.15);
+  page-break-after: always; /* Each image on a new PDF page */
+  background: #fff;        /* Optional: white background for empty space */
+}
+
+
+ </style>
+      </head>
+      <body>
+        <h1>Cooters 📑 Event Report</h1>
+
+        <div class="section">
+          <h2>👤 Customer & Work Info</h2>
+          <table class="info-table">
+            <tr><td class="label">Customer Name:</td><td class="value">${
+              event.customerName || "-"
+            }</td></tr>
+            <tr><td class="label">Function Name:</td><td class="value">${
+              event.workName || "-"
+            }</td></tr>
+            <tr><td class="label">Address:</td><td class="value">${
+              event.address || "-"
+            }</td></tr>
+            <tr><td class="label">Work Date:</td><td class="value">${
+              event.workDate || "-"
+            }</td></tr>
+            <tr><td class="label">Function Date:</td><td class="value">${
+              event.functionDate || "-"
+            }</td></tr>
+            <tr><td class="label">Packup Date:</td><td class="value">${
+              event.packupDate || "-"
+            }</td></tr>
+            <tr><td class="label">Work Details:</td><td class="value">${
+              event.workDescription || "-"
+            }</td></tr>
+          </table>
+        </div>
+
+        <div class="section">
+          <h2>📦 Work Items</h2>
+          ${
+            items.length
+              ? `<table class="items">
+                  <tr><th>Item</th><th>Qty</th><th>Description</th></tr>
+                  ${items
+                    .map(
+                      (it) => `
+                    <tr>
+                      <td>${it.itemName || "-"}</td>
+                      <td>${it.qty || "-"}</td>
+                      <td>${it.description || "-"}</td>
+                    </tr>`
+                    )
+                    .join("")}
+                </table>`
+              : "<p>No items added</p>"
+          }
+        </div>
+
+        <div class="section">
+          <h2>📷 Images</h2>
+          <div class="images">
+            ${base64Images
+              .filter(Boolean)
+              .map((img) => `<img src="${img}" />`)
+              .join("")}
+          </div>
+        </div>
+      </body>
+    </html>
+    `;
+
+      // Generate PDF (temporary URI)
+      const { uri } = await Print.printToFileAsync({ html: htmlContent });
+
+      // Custom PDF filename
+      const safeName = `${(event.customerName || "Event").replace(
+        /[^a-z0-9]/gi,
+        "_"
+      )}_${(event.workDate || "Date").replace(/[^a-z0-9]/gi, "_")}.pdf`;
+      const newUri = FileSystem.documentDirectory + safeName;
+
+      // Move/rename the file
+      await FileSystem.moveAsync({ from: uri, to: newUri });
+
+      // Share PDF
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(newUri);
+      } else {
+        Alert.alert(
+          "Sharing not available",
+          "Your device does not support sharing."
+        );
+      }
+
+      console.log("PDF generated at:", newUri);
+    } catch (err) {
+      console.log("PDF generation failed:", err);
+      Alert.alert("Error", "Failed to create PDF.");
+    }
+  };
+
   return (
     <>
-      <View style={{ alignItems: "flex-end", marginBottom: 10 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          justifyContent: editing ? "flex-end" : "space-between", // keep buttons on the right
+        }}
+      >
+        {!editing && (
+          <TouchableOpacity
+            style={[
+              styles.editButton,
+              {
+                backgroundColor: "#28a745", // orange
+              },
+            ]}
+            onPress={handleSharePDF}
+          >
+            <Text style={{ color: "#fff", fontWeight: "bold" }}>Share PDF</Text>
+          </TouchableOpacity>
+        )}
+
         <TouchableOpacity
-          style={styles.editButton}
+          style={[
+            styles.editButton,
+            { backgroundColor: editing ? "#28a745" : "#007bff" },
+          ]}
           onPress={() => (editing ? handleSave() : setEditing(true))}
         >
           <Text style={{ color: "#fff", fontWeight: "bold" }}>
@@ -193,6 +380,7 @@ export default function EventDetails({ route }) {
           </Text>
         </TouchableOpacity>
       </View>
+
       <KeyboardAwareScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{ padding: 15, paddingBottom: 350 }}
@@ -241,6 +429,15 @@ export default function EventDetails({ route }) {
                         />
                       )}
                     </TouchableOpacity>
+                  ) : field.key.includes("contact","Amount") ? ( // ✅ numeric fields
+                    <TextInput
+                      style={[styles.fieldValueContainer, { minHeight: 40 }]}
+                      value={String(event[field.key] || "")}
+                      onChangeText={(text) =>
+                        setEvent({ ...event, [field.key]: text })
+                      }
+                      keyboardType="numeric" // ✅ opens numeric keyboard
+                    />
                   ) : (
                     <TextInput
                       style={[styles.fieldValueContainer, { minHeight: 40 }]}
@@ -327,6 +524,7 @@ export default function EventDetails({ route }) {
                           newItems[index].description = text;
                           setItems(newItems);
                         }}
+                        multiline
                       />
                       <TouchableOpacity
                         onPress={() => {
@@ -350,18 +548,16 @@ export default function EventDetails({ route }) {
                   ) : (
                     <View style={{ flexDirection: "row", gap: 6 }}>
                       <Text style={[styles.itemName, { flex: 2 }]}>
-                        {item.itemName}
+                        {item.itemName || "-"}
                       </Text>
-                      {item.qty ? (
-                        <Text style={[styles.itemDetail, { flex: 1 }]}>
-                          {item.qty}
-                        </Text>
-                      ) : null}
-                      {item.description ? (
-                        <Text style={[styles.itemDetail, { flex: 3 }]}>
-                          {item.description}
-                        </Text>
-                      ) : null}
+
+                      <Text style={[styles.itemDetail, { flex: 1 }]}>
+                        {item.qty || "-"}
+                      </Text>
+
+                      <Text style={[styles.itemDetail, { flex: 4 }]}>
+                        {item.description || "-"}
+                      </Text>
                     </View>
                   )}
                 </View>
@@ -405,15 +601,23 @@ export default function EventDetails({ route }) {
                       <TouchableOpacity
                         style={{
                           position: "absolute",
-                          top: 5,
-                          right: 5,
+                          top: 1,
+                          right: 10,
                           backgroundColor: "rgba(255,0,0,0.7)",
                           borderRadius: 12,
                           padding: 2,
                         }}
                         onPress={() => removeImage(item.id)}
                       >
-                        <Text style={{ color: "#fff", fontWeight: "bold" }}>
+                        <Text
+                          style={{
+                            color: "#fff",
+                            fontWeight: "bold",
+                            fontSize: 15,
+                            padding: 3,
+                            margin: 2,
+                          }}
+                        >
                           X
                         </Text>
                       </TouchableOpacity>
@@ -432,7 +636,14 @@ export default function EventDetails({ route }) {
                 onPress={() => setModalVisible(false)}
               >
                 <Text
-                  style={{ color: "#fff", fontWeight: "bold", fontSize: 18 }}
+                  style={{
+                    color: "#fff",
+                    fontWeight: "bold",
+                    fontSize: 18,
+                    backgroundColor: "#f31515ff",
+                    padding: 10,
+                    borderRadius: 5,
+                  }}
                 >
                   Close
                 </Text>
@@ -496,7 +707,15 @@ const styles = StyleSheet.create({
   modalClose: { position: "absolute", top: 50, right: 20, zIndex: 10 },
   emptyText: { color: "#888", textAlign: "center", marginVertical: 10 },
   emptyContainer: { flex: 1, justifyContent: "center", alignItems: "center" },
-  editButton: { backgroundColor: "#007bff", padding: 8, borderRadius: 6 },
+  editButton: {
+    margin: 5,
+    backgroundColor: "#007bff", // orange
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   fieldRow: {
     flexDirection: "row",
     marginBottom: 12,
